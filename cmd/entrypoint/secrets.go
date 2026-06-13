@@ -143,6 +143,11 @@ func checkSecret(
 
 		unstructuredSecret.Object["data"] = redactedData
 
+		// stringData holds plaintext strings that Kubernetes merges into data at apply time.
+		// If a local or test object still carries stringData, it would leak the original
+		// plaintext through the invalid-resource output. Delete it entirely.
+		delete(unstructuredSecret.Object, "stringData")
+
 		// We have to toss the last-applied-configuration as well... and we may as well toss the
 		// managedFields.
 

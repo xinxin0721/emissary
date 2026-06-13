@@ -1,6 +1,7 @@
 package entrypoint_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"sort"
@@ -217,6 +218,68 @@ func TestFakeHelloEC(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, 1, features.Invalid["Secret"])
+}
+
+// TestFakeHelloStringDataRedaction verifies that when a Secret carrying stringData is
+// rejected by checkSecret, neither the stringData key nor any of its plaintext values
+// leak through the Invalid resource list. This guards against accidentally exposing
+// sensitive plaintext that a local or test Secret object may have in stringData.
+func TestFakeHelloStringDataRedaction(t *testing.T) {
+	// Force secret validation on so that invalid secrets end up in the Invalid list.
+	os.Setenv("AMBASSADOR_FORCE_SECRET_VALIDATION", "true")
+
+	f := entrypoint.RunFake(t, entrypoint.FakeConfig{EnvoyConfig: true}, nil)
+
+	// FakeHello.yaml provides the good tls-cert Secret and a Mapping.
+	assert.NoError(t, f.UpsertFile("testdata/FakeHello.yaml"))
+	// BrokenSecretWithStringData.yaml provides an invalid Secret that carries
+	// both data and stringData with plaintext sensitive values.
+	assert.NoError(t, f.UpsertFile("testdata/BrokenSecretWithStringData.yaml"))
+	f.Flush()
+
+	// Wait for a snapshot that has mappings, secrets, and invalid objects.
+	snap, err := f.GetSnapshot(func(snap *snapshot.Snapshot) bool {
+		hasMappings := len(snap.Kubernetes.Mappings) > 0
+		hasSecrets := len(snap.Kubernetes.Secrets) > 0
+		hasInvalid := len(snap.Invalid) > 0
+
+		return hasMappings && hasSecrets && hasInvalid
+	})
+	require.NoError(t, err)
+
+	// Find the invalid Secret in the snapshot.
+	var invalidSecret *kates.Unstructured
+	for _, inv := range snap.Invalid {
+		if inv.GetName() == "tls-stringdata-cert" {
+			invalidSecret = inv
+			break
+		}
+	}
+	require.NotNil(t, invalidSecret, "expected to find invalid secret tls-stringdata-cert in Invalid list")
+
+	// 1. The stringData key must be entirely absent from the unstructured object.
+	_, hasStringData := invalidSecret.Object["stringData"]
+	assert.False(t, hasStringData, "stringData must be removed from invalid Secret before it enters the Invalid list")
+
+	// 2. Marshal to JSON (the form in which the Invalid list is serialized downstream)
+	//    and assert that none of the plaintext values appear anywhere.
+	invalidJSON, err := json.Marshal(invalidSecret.Object)
+	require.NoError(t, err)
+	invalidJSONStr := string(invalidJSON)
+
+	assert.NotContains(t, invalidJSONStr, "hunter2-plaintext-leak",
+		"plaintext stringData value must not appear in serialized invalid Secret")
+	assert.NotContains(t, invalidJSONStr, "tok-s3cr3t-plaintext",
+		"plaintext stringData value must not appear in serialized invalid Secret")
+
+	// 3. The data keys must still be redacted to "-redacted-".
+	dataField, hasData := invalidSecret.Object["data"]
+	require.True(t, hasData, "data field must still be present on invalid Secret")
+	dataMap, ok := dataField.(map[string]interface{})
+	require.True(t, ok, "data field must be a map")
+	for key, val := range dataMap {
+		assert.Equal(t, "-redacted-", val, "data[%s] must be redacted", key)
+	}
 }
 
 // TestFakeHelloWithEnvoyConfig is a Hello-World style test that also checks the Envoy configuration.
