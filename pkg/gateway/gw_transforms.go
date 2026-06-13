@@ -86,9 +86,16 @@ func Compile_Listener(parent Source, lst gw.Listener, name string) (*CompiledLis
 		Predicate: func(route *CompiledRoute) bool {
 			return true
 		},
-		Domains: []string{"*"},
+		Domains: listenerDomains(lst.Hostname),
 	}, nil
 
+}
+
+func listenerDomains(hostname *gw.Hostname) []string {
+	if hostname == nil || *hostname == "" {
+		return []string{"*"}
+	}
+	return []string{string(*hostname)}
 }
 
 func Compile_HTTPRoute(httpRoute *gw.HTTPRoute) (*CompiledConfig, error) {

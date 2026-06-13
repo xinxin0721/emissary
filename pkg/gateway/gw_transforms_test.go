@@ -318,3 +318,59 @@ func assertGetHeader(errPtr *error, ctx context.Context, url, header, value stri
 		*errPtr = err
 	}
 }
+
+func TestCompileListenerHostname(t *testing.T) {
+	t.Parallel()
+	ctx := dlog.NewTestContext(t, false)
+
+	d, err := makeDispatcher()
+	require.NoError(t, err)
+
+	// Gateway with two listeners:
+	//   - listener 0: hostname "api.example.com", port 8080
+	//   - listener 1: no hostname, port 8081
+	err = d.UpsertYaml(`
+---
+kind: Gateway
+apiVersion: networking.x-k8s.io/v1alpha1
+metadata:
+  name: my-gateway
+  namespace: default
+spec:
+  listeners:
+  - hostname: api.example.com
+    protocol: HTTP
+    port: 8080
+  - protocol: HTTP
+    port: 8081
+---
+kind: HTTPRoute
+apiVersion: networking.x-k8s.io/v1alpha1
+metadata:
+  name: my-route
+  namespace: default
+spec:
+  rules:
+  - matches:
+    - path:
+        type: Prefix
+        value: /
+    forwardTo:
+    - serviceName: foo-backend
+      port: 9000
+      weight: 100
+`)
+	require.NoError(t, err)
+
+	// Listener with hostname "api.example.com" → domain ["api.example.com"]
+	r0 := d.GetRouteConfiguration(ctx, "default-my-gateway-0")
+	require.NotNil(t, r0)
+	require.Len(t, r0.VirtualHosts, 1)
+	assert.Equal(t, []string{"api.example.com"}, r0.VirtualHosts[0].Domains)
+
+	// Listener without hostname → domain ["*"]
+	r1 := d.GetRouteConfiguration(ctx, "default-my-gateway-1")
+	require.NotNil(t, r1)
+	require.Len(t, r1.VirtualHosts, 1)
+	assert.Equal(t, []string{"*"}, r1.VirtualHosts[0].Domains)
+}
