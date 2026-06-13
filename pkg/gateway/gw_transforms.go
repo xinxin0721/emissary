@@ -64,6 +64,11 @@ func Compile_Listener(parent Source, lst gw.Listener, name string) (*CompiledLis
 		return nil, err
 	}
 
+	domains := []string{"*"}
+	if lst.Hostname != nil && *lst.Hostname != "" {
+		domains = []string{string(*lst.Hostname)}
+	}
+
 	return &CompiledListener{
 		CompiledItem: NewCompiledItem(Sourcef("listener %s", lst.Hostname)),
 		Listener: &v3listener.Listener{
@@ -86,7 +91,7 @@ func Compile_Listener(parent Source, lst gw.Listener, name string) (*CompiledLis
 		Predicate: func(route *CompiledRoute) bool {
 			return true
 		},
-		Domains: []string{"*"},
+		Domains: domains,
 	}, nil
 
 }
