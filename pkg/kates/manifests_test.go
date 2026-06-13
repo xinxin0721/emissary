@@ -81,6 +81,92 @@ func TestParseManifestsResultTypes(t *testing.T) {
 	require.True(t, ok)
 }
 
+// TestParseManifests_SecondDocTypeMetaError verifies that a YAML syntax error in
+// the second manifest produces an error message containing the document number.
+func TestParseManifests_SecondDocTypeMetaError(t *testing.T) {
+	const input = `
+apiVersion: v1
+kind: Service
+metadata:
+  name: good-svc
+spec:
+  ports:
+  - port: 80
+---
+apiVersion: v1
+  kind: broken
+    metadata:
+  name: bad
+`
+	_, err := ParseManifests(input)
+	require.Error(t, err)
+	errMsg := err.Error()
+	assert.Contains(t, errMsg, "document 2", "error should reference document 2, got: %s", errMsg)
+}
+
+// TestParseManifests_SecondDocUnmarshalError verifies that a type-mismatch error
+// during object deserialization in the second manifest includes the document
+// number and available identity fields (kind, namespace, name).
+func TestParseManifests_SecondDocUnmarshalError(t *testing.T) {
+	const input = `
+apiVersion: getambassador.io/v3alpha1
+kind: Mapping
+metadata:
+  name: good-mapping
+spec:
+  prefix: /good/
+  service: http://good-svc
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bad-deploy
+  namespace: test-ns
+spec:
+- this_should_be_a_map
+`
+	_, err := ParseManifests(input)
+	require.Error(t, err)
+	errMsg := err.Error()
+	assert.Contains(t, errMsg, "document 2", "error should reference document 2, got: %s", errMsg)
+	assert.Contains(t, errMsg, "kind=Deployment", "error should include kind, got: %s", errMsg)
+	assert.Contains(t, errMsg, "name=bad-deploy", "error should include name, got: %s", errMsg)
+	assert.Contains(t, errMsg, "namespace=test-ns", "error should include namespace, got: %s", errMsg)
+}
+
+// TestParseManifests_SkipsEmptyDocs verifies that empty documents and
+// comment-only documents between valid manifests are skipped and do not
+// affect the document numbering.
+func TestParseManifests_SkipsEmptyDocs(t *testing.T) {
+	const input = `
+---
+# just a comment
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: svc-one
+spec:
+  ports:
+  - port: 80
+---
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: svc-two
+spec:
+  ports:
+  - port: 8080
+`
+	objs, err := ParseManifests(input)
+	require.NoError(t, err)
+	require.Len(t, objs, 2)
+	assert.Equal(t, "svc-one", objs[0].GetName())
+	assert.Equal(t, "svc-two", objs[1].GetName())
+}
+
 // TestGatewayResources checks that the kates schema includes the gateway resources and will
 // therefore parse into the proper types as opposed to falling back to the Unstructured type.
 func TestGatewayResources(t *testing.T) {

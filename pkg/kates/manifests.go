@@ -3,6 +3,7 @@ package kates
 import (
 	"bufio"
 	"bytes"
+	"fmt"
 	"io"
 	"strings"
 
@@ -91,6 +92,7 @@ func parseManifests(text string, structured bool) ([]Object, error) {
 	yr := utilyaml.NewYAMLReader(bufio.NewReader(strings.NewReader(text)))
 
 	var result []Object
+	docIndex := 0
 
 	for {
 		bs, err := yr.Read()
@@ -98,7 +100,7 @@ func parseManifests(text string, structured bool) ([]Object, error) {
 			break
 		}
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("reading YAML document %d: %w", docIndex+1, err)
 		}
 
 		empty := true
@@ -112,17 +114,19 @@ func parseManifests(text string, structured bool) ([]Object, error) {
 			continue
 		}
 
+		docIndex++
+
 		var tm TypeMeta
 		err = yaml.Unmarshal(bs, &tm)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("parsing type meta for YAML document %d: %w", docIndex, err)
 		}
 		var obj Object
 
 		if structured {
 			obj, err = newFromGVK(tm.GroupVersionKind())
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("creating object for YAML document %d%s: %w", docIndex, manifestIdentity(bs), err)
 			}
 		} else {
 			un := &Unstructured{}
@@ -132,7 +136,7 @@ func parseManifests(text string, structured bool) ([]Object, error) {
 
 		err = yaml.Unmarshal(bs, obj)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("unmarshalling YAML document %d%s: %w", docIndex, manifestIdentity(bs), err)
 		}
 
 		result = append(result, obj)
@@ -140,6 +144,36 @@ func parseManifests(text string, structured bool) ([]Object, error) {
 
 	return result, nil
 
+}
+
+// manifestIdentity extracts kind, namespace, and name from raw YAML bytes on a
+// best-effort basis and returns a formatted string suitable for inclusion in
+// error messages. Returns an empty string when no identity fields are found.
+func manifestIdentity(bs []byte) string {
+	var meta struct {
+		TypeMeta `json:",inline"`
+		Metadata struct {
+			Namespace string `json:"namespace,omitempty"`
+			Name      string `json:"name,omitempty"`
+		} `json:"metadata,omitempty"`
+	}
+	if err := yaml.Unmarshal(bs, &meta); err != nil {
+		return ""
+	}
+	parts := ""
+	if meta.Kind != "" {
+		parts += " kind=" + meta.Kind
+	}
+	if meta.Metadata.Namespace != "" {
+		parts += " namespace=" + meta.Metadata.Namespace
+	}
+	if meta.Metadata.Name != "" {
+		parts += " name=" + meta.Metadata.Name
+	}
+	if parts == "" {
+		return ""
+	}
+	return " (" + strings.TrimSpace(parts) + ")"
 }
 
 func ParseManifestsToUnstructured(text string) ([]Object, error) {
