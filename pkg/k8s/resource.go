@@ -56,16 +56,35 @@ func (m Map) GetString(key string) string {
 	return v
 }
 
-// GetInt64 returns m[key], type-asserted to be an int64.  If m[key]
-// is not set, or it is not an int64, then 0 is returned.
+// GetInt64 returns m[key] as an int64.  It handles the various numeric
+// types that can appear after YAML/JSON round-tripping (int, int32,
+// int64, float64 with no fractional part, json.Number).  If m[key] is
+// not set, is not a recognized integer type, or is a float64 with a
+// fractional part, then 0 is returned.
 //
 // That is: it always safely returns a usable int64.
 func (m Map) GetInt64(key string) int64 {
-	v, ok := m[key].(int64)
-	if !ok {
+	switch v := m[key].(type) {
+	case int:
+		return int64(v)
+	case int32:
+		return int64(v)
+	case int64:
+		return v
+	case float64:
+		i := int64(v)
+		if float64(i) == v {
+			return i
+		}
+		return 0
+	case json.Number:
+		if i, err := v.Int64(); err == nil {
+			return i
+		}
+		return 0
+	default:
 		return 0
 	}
-	return v
 }
 
 // GetBool returns m[key], type-asserted to be a bool.  If m[key] is
