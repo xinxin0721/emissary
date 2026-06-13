@@ -258,6 +258,35 @@ func (m *moduleResolver) parseService(ctx context.Context, resource kates.Object
 		svcName = parts[1]
 	}
 
+	// Handle bracketed IPv6, e.g. [fd00::10]:8080 or [fd00::10].
+	if strings.HasPrefix(svcName, "[") {
+		if closeBracket := strings.Index(svcName, "]"); closeBracket > 0 {
+			name = svcName[1:closeBracket]
+			if rest := svcName[closeBracket+1:]; strings.HasPrefix(rest, ":") {
+				if _, err := strconv.Atoi(rest[1:]); err == nil {
+					port = rest[1:]
+				}
+			}
+			if m.UseAmbassadorNamespaceForServiceResolution || svcNamespace == "" {
+				namespace = GetAmbassadorNamespace()
+			} else {
+				namespace = svcNamespace
+			}
+			return
+		}
+	}
+
+	// Handle bare IPv6 before colon-splitting, since IPv6 addresses contain colons.
+	if ip := net.ParseIP(svcName); ip != nil {
+		name = svcName
+		if m.UseAmbassadorNamespaceForServiceResolution || svcNamespace == "" {
+			namespace = GetAmbassadorNamespace()
+		} else {
+			namespace = svcNamespace
+		}
+		return
+	}
+
 	// Next split off the port if it exists.
 	parts = strings.SplitN(svcName, ":", 2)
 	if len(parts) > 1 {
