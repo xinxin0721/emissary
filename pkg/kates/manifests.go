@@ -3,6 +3,7 @@ package kates
 import (
 	"bufio"
 	"bytes"
+	"fmt"
 	"io"
 	"strings"
 
@@ -91,14 +92,16 @@ func parseManifests(text string, structured bool) ([]Object, error) {
 	yr := utilyaml.NewYAMLReader(bufio.NewReader(strings.NewReader(text)))
 
 	var result []Object
+	docIdx := 0
 
 	for {
 		bs, err := yr.Read()
+		docIdx++
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("document %d: %w", docIdx, err)
 		}
 
 		empty := true
@@ -115,14 +118,14 @@ func parseManifests(text string, structured bool) ([]Object, error) {
 		var tm TypeMeta
 		err = yaml.Unmarshal(bs, &tm)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("document %d: %w", docIdx, err)
 		}
 		var obj Object
 
 		if structured {
 			obj, err = newFromGVK(tm.GroupVersionKind())
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("document %d: %w", docIdx, err)
 			}
 		} else {
 			un := &Unstructured{}
@@ -132,7 +135,30 @@ func parseManifests(text string, structured bool) ([]Object, error) {
 
 		err = yaml.Unmarshal(bs, obj)
 		if err != nil {
-			return nil, err
+			// Best-effort extraction of name/namespace for the error message.
+			var partial struct {
+				Metadata struct {
+					Name      string `json:"name"`
+					Namespace string `json:"namespace"`
+				} `json:"metadata"`
+			}
+			_ = yaml.Unmarshal(bs, &partial)
+
+			label := fmt.Sprintf("document %d", docIdx)
+			var ident []string
+			if tm.Kind != "" {
+				ident = append(ident, "kind="+tm.Kind)
+			}
+			if partial.Metadata.Namespace != "" {
+				ident = append(ident, "namespace="+partial.Metadata.Namespace)
+			}
+			if partial.Metadata.Name != "" {
+				ident = append(ident, "name="+partial.Metadata.Name)
+			}
+			if len(ident) > 0 {
+				label += " (" + strings.Join(ident, ", ") + ")"
+			}
+			return nil, fmt.Errorf("%s: %w", label, err)
 		}
 
 		result = append(result, obj)

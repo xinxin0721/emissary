@@ -151,3 +151,29 @@ spec:
     - serviceName: my-service2
       port: 8080
 `
+
+func TestParseManifestsErrorDocIndex(t *testing.T) {
+	t.Run("yaml parse error on second doc", func(t *testing.T) {
+		input := "---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: good\n---\n[{invalid yaml\n"
+		_, err := ParseManifests(input)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "document 2")
+	})
+
+	t.Run("object unmarshal error includes kind and name", func(t *testing.T) {
+		input := "---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: good\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: bad-cm\n  namespace: test-ns\ndata:\n  - not-a-map\n"
+		_, err := ParseManifests(input)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "document 2")
+		assert.Contains(t, err.Error(), "kind=ConfigMap")
+		assert.Contains(t, err.Error(), "name=bad-cm")
+		assert.Contains(t, err.Error(), "namespace=test-ns")
+	})
+
+	t.Run("empty doc is skipped but counted", func(t *testing.T) {
+		input := "---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: good\n---\n# just a comment\n---\n[{invalid yaml\n"
+		_, err := ParseManifests(input)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "document 3")
+	})
+}
