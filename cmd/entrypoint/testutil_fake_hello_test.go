@@ -1,6 +1,7 @@
 package entrypoint_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"sort"
@@ -217,6 +218,52 @@ func TestFakeHelloEC(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, 1, features.Invalid["Secret"])
+}
+
+// TestFakeHelloStringDataRedacted verifies that when an invalid Secret carries a
+// stringData field, the plaintext values are stripped before the Secret enters
+// the invalid-resource output.
+func TestFakeHelloStringDataRedacted(t *testing.T) {
+	os.Setenv("AMBASSADOR_FORCE_SECRET_VALIDATION", "true")
+
+	f := entrypoint.RunFake(t, entrypoint.FakeConfig{EnvoyConfig: true}, nil)
+
+	assert.NoError(t, f.UpsertFile("testdata/FakeHello.yaml"))
+	assert.NoError(t, f.UpsertFile("testdata/BrokenSecretStringData.yaml"))
+	f.Flush()
+
+	snap, err := f.GetSnapshot(func(snap *snapshot.Snapshot) bool {
+		return len(snap.Kubernetes.Mappings) > 0 && len(snap.Invalid) > 0
+	})
+	require.NoError(t, err)
+
+	// Find the invalid object for our stringData secret.
+	var found *kates.Unstructured
+	for _, inv := range snap.Invalid {
+		if inv.GetName() == "tls-broken-cert-sd" {
+			found = inv
+			break
+		}
+	}
+	require.NotNil(t, found, "expected tls-broken-cert-sd in Invalid list")
+
+	// The stringData field must NOT be present in the invalid output.
+	_, hasStringData := found.Object["stringData"]
+	assert.False(t, hasStringData, "invalid Secret must not contain stringData")
+
+	// The data field should still be present, with values redacted.
+	data, ok := found.Object["data"].(map[string]interface{})
+	require.True(t, ok, "invalid Secret must still have a data map")
+	for key, val := range data {
+		assert.Equal(t, "-redacted-", val, "data[%q] should be redacted", key)
+	}
+
+	// Marshal the entire invalid object and confirm no plaintext secret values leaked.
+	raw, err := json.Marshal(found.Object)
+	require.NoError(t, err)
+	rawStr := string(raw)
+	assert.NotContains(t, rawStr, "super-secret-plaintext-password")
+	assert.NotContains(t, rawStr, "plaintext-api-key-do-not-leak")
 }
 
 // TestFakeHelloWithEnvoyConfig is a Hello-World style test that also checks the Envoy configuration.

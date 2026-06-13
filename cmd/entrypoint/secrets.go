@@ -143,6 +143,10 @@ func checkSecret(
 
 		unstructuredSecret.Object["data"] = redactedData
 
+		// Remove stringData entirely — it contains plaintext secret values
+		// that must not leak into the invalid-resource output.
+		delete(unstructuredSecret.Object, "stringData")
+
 		// We have to toss the last-applied-configuration as well... and we may as well toss the
 		// managedFields.
 
