@@ -162,6 +162,12 @@ func Compile_HTTPRouteForwardTo(src Source, forward gw.HTTPRouteForwardTo, names
 }
 
 func Compile_HTTPRouteMatches(matches []gw.HTTPRouteMatch) ([]*v3route.RouteMatch, error) {
+	if len(matches) == 0 {
+		// When a rule has no matches, the Gateway API spec says it should match
+		// all traffic. We emit a single default route with prefix "/" so that
+		// every request hits the backend.
+		return []*v3route.RouteMatch{{PathSpecifier: &v3route.RouteMatch_Prefix{Prefix: "/"}}}, nil
+	}
 	var result []*v3route.RouteMatch
 	for _, match := range matches {
 		item, err := Compile_HTTPRouteMatch(match)

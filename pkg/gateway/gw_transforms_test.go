@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	v3route "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	gw "sigs.k8s.io/gateway-api/apis/v1alpha1"
@@ -216,6 +217,145 @@ spec:
       weight: 100
 `)
 	assertErrorContains(t, err, `processing HTTPRoute:default:my-route: unknown header match type: Bleh`)
+}
+
+// TestCompileHTTPRouteMatches_EmptyMatches verifies that when a rule has no
+// matches (the Gateway API default-match case), the compiler emits exactly one
+// Envoy RouteMatch with prefix "/" so that all traffic reaches the backend.
+func TestCompileHTTPRouteMatches_EmptyMatches(t *testing.T) {
+	t.Parallel()
+
+	// nil slice
+	result, err := gateway.Compile_HTTPRouteMatches(nil)
+	require.NoError(t, err)
+	require.Len(t, result, 1, "empty matches should produce exactly 1 route match")
+
+	prefix, ok := result[0].PathSpecifier.(*v3route.RouteMatch_Prefix)
+	require.True(t, ok, "default match should use Prefix path specifier")
+	assert.Equal(t, "/", prefix.Prefix, "default prefix should be \"/\"")
+	assert.Empty(t, result[0].Headers, "default match should have no header matchers")
+
+	// zero-length slice should behave the same
+	result2, err := gateway.Compile_HTTPRouteMatches([]gw.HTTPRouteMatch{})
+	require.NoError(t, err)
+	require.Len(t, result2, 1)
+	prefix2, ok := result2[0].PathSpecifier.(*v3route.RouteMatch_Prefix)
+	require.True(t, ok)
+	assert.Equal(t, "/", prefix2.Prefix)
+}
+
+// TestCompileHTTPRouteMatches_ExactPath verifies that an Exact path match
+// produces a RouteMatch with the Path specifier.
+func TestCompileHTTPRouteMatches_ExactPath(t *testing.T) {
+	t.Parallel()
+
+	matches := []gw.HTTPRouteMatch{
+		{Path: gw.HTTPPathMatch{Type: gw.PathMatchExact, Value: "/exact"}},
+	}
+	result, err := gateway.Compile_HTTPRouteMatches(matches)
+	require.NoError(t, err)
+	require.Len(t, result, 1)
+
+	pathSpec, ok := result[0].PathSpecifier.(*v3route.RouteMatch_Path)
+	require.True(t, ok, "Exact match should use Path specifier")
+	assert.Equal(t, "/exact", pathSpec.Path)
+}
+
+// TestCompileHTTPRouteMatches_PrefixPath verifies that a Prefix path match
+// produces a RouteMatch with the Prefix specifier.
+func TestCompileHTTPRouteMatches_PrefixPath(t *testing.T) {
+	t.Parallel()
+
+	matches := []gw.HTTPRouteMatch{
+		{Path: gw.HTTPPathMatch{Type: gw.PathMatchPrefix, Value: "/prefix"}},
+	}
+	result, err := gateway.Compile_HTTPRouteMatches(matches)
+	require.NoError(t, err)
+	require.Len(t, result, 1)
+
+	prefixSpec, ok := result[0].PathSpecifier.(*v3route.RouteMatch_Prefix)
+	require.True(t, ok, "Prefix match should use Prefix specifier")
+	assert.Equal(t, "/prefix", prefixSpec.Prefix)
+}
+
+// TestCompileHTTPRouteMatches_RegexPath verifies that a RegularExpression path
+// match produces a RouteMatch with the SafeRegex specifier.
+func TestCompileHTTPRouteMatches_RegexPath(t *testing.T) {
+	t.Parallel()
+
+	matches := []gw.HTTPRouteMatch{
+		{Path: gw.HTTPPathMatch{Type: gw.PathMatchRegularExpression, Value: "/foo.*"}},
+	}
+	result, err := gateway.Compile_HTTPRouteMatches(matches)
+	require.NoError(t, err)
+	require.Len(t, result, 1)
+
+	regexSpec, ok := result[0].PathSpecifier.(*v3route.RouteMatch_SafeRegex)
+	require.True(t, ok, "RegularExpression match should use SafeRegex specifier")
+	assert.Equal(t, "/foo.*", regexSpec.SafeRegex.Regex)
+}
+
+// TestCompileHTTPRouteMatches_HeaderMatch verifies that a header-only match
+// (no path) produces a RouteMatch with an empty Prefix and header matchers.
+func TestCompileHTTPRouteMatches_HeaderMatch(t *testing.T) {
+	t.Parallel()
+
+	matches := []gw.HTTPRouteMatch{
+		{
+			Headers: &gw.HTTPHeaderMatch{
+				Type:   gw.HeaderMatchExact,
+				Values: map[string]string{"x-custom": "value"},
+			},
+		},
+	}
+	result, err := gateway.Compile_HTTPRouteMatches(matches)
+	require.NoError(t, err)
+	require.Len(t, result, 1)
+
+	// No path specified → empty prefix (catch-all for path).
+	prefixSpec, ok := result[0].PathSpecifier.(*v3route.RouteMatch_Prefix)
+	require.True(t, ok)
+	assert.Equal(t, "", prefixSpec.Prefix)
+
+	require.Len(t, result[0].Headers, 1)
+	assert.Equal(t, "x-custom", result[0].Headers[0].Name)
+	exactMatch, ok := result[0].Headers[0].HeaderMatchSpecifier.(*v3route.HeaderMatcher_ExactMatch)
+	require.True(t, ok)
+	assert.Equal(t, "value", exactMatch.ExactMatch)
+}
+
+// TestCompileHTTPRouteRule_NoMatches verifies that a rule with forwardTo but
+// no matches produces exactly one Envoy route (the default catch-all).
+func TestCompileHTTPRouteRule_NoMatches(t *testing.T) {
+	t.Parallel()
+
+	svcName := "my-svc"
+	port := int32(8080)
+	weight := int32(100)
+
+	rule := gw.HTTPRouteRule{
+		ForwardTo: []gw.HTTPRouteForwardTo{
+			{ServiceName: &svcName, Port: &port, Weight: weight},
+		},
+		// Matches is intentionally nil/empty.
+	}
+
+	var clusterRefs []*gateway.ClusterRef
+	routes, err := gateway.Compile_HTTPRouteRule(gateway.Sourcef("test"), rule, "default", &clusterRefs)
+	require.NoError(t, err)
+	require.Len(t, routes, 1, "rule with no matches should produce exactly 1 route")
+
+	prefix, ok := routes[0].Match.PathSpecifier.(*v3route.RouteMatch_Prefix)
+	require.True(t, ok)
+	assert.Equal(t, "/", prefix.Prefix)
+
+	// Verify the route still has a valid weighted cluster action.
+	action, ok := routes[0].Action.(*v3route.Route_Route)
+	require.True(t, ok)
+	wc := action.Route.GetWeightedClusters()
+	require.NotNil(t, wc)
+	require.Len(t, wc.Clusters, 1)
+	assert.Equal(t, "my-svc_8080", wc.Clusters[0].Name)
 }
 
 func makeDispatcher() (*gateway.Dispatcher, error) {
