@@ -259,12 +259,27 @@ func (m *moduleResolver) parseService(ctx context.Context, resource kates.Object
 	}
 
 	// Next split off the port if it exists.
-	parts = strings.SplitN(svcName, ":", 2)
-	if len(parts) > 1 {
-		_, err := strconv.Atoi(parts[1])
-		if err == nil {
-			port = parts[1]
-			svcName = parts[0]
+	// Handle bracketed IPv6 addresses like [fd00::10]:8080 or [fd00::10].
+	if strings.HasPrefix(svcName, "[") {
+		if idx := strings.Index(svcName, "]"); idx != -1 {
+			ipPart := svcName[1:idx]
+			rest := svcName[idx+1:]
+			if strings.HasPrefix(rest, ":") {
+				portStr := rest[1:]
+				if _, err := strconv.Atoi(portStr); err == nil {
+					port = portStr
+				}
+			}
+			svcName = ipPart
+		}
+	} else {
+		parts = strings.SplitN(svcName, ":", 2)
+		if len(parts) > 1 {
+			_, err := strconv.Atoi(parts[1])
+			if err == nil {
+				port = parts[1]
+				svcName = parts[0]
+			}
 		}
 	}
 

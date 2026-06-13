@@ -146,6 +146,66 @@ var serviceTests = []struct {
 		"2",
 		"",
 	},
+	// Bracketed IPv6 with port
+	{
+		moduleResolver{},
+		"[fd00::10]:8080",
+		"other-namespace",
+		"fd00::10",
+		"other-namespace",
+		"8080",
+	},
+	{
+		moduleResolver{UseAmbassadorNamespaceForServiceResolution: true},
+		"[fd00::10]:8080",
+		"other-namespace",
+		"fd00::10",
+		"default",
+		"8080",
+	},
+	// Bracketed IPv6 without port
+	{
+		moduleResolver{},
+		"[fd00::10]",
+		"other-namespace",
+		"fd00::10",
+		"other-namespace",
+		"",
+	},
+	{
+		moduleResolver{UseAmbassadorNamespaceForServiceResolution: true},
+		"[fd00::10]",
+		"other-namespace",
+		"fd00::10",
+		"default",
+		"",
+	},
+	// Bare IPv6 (no brackets, no port)
+	{
+		moduleResolver{},
+		"fd00::10",
+		"other-namespace",
+		"fd00::10",
+		"other-namespace",
+		"",
+	},
+	{
+		moduleResolver{UseAmbassadorNamespaceForServiceResolution: true},
+		"fd00::10",
+		"other-namespace",
+		"fd00::10",
+		"default",
+		"",
+	},
+	// Bracketed IPv6 with non-numeric port (should not extract port)
+	{
+		moduleResolver{},
+		"[fd00::10]:blah",
+		"other-namespace",
+		"fd00::10",
+		"other-namespace",
+		"",
+	},
 }
 
 func TestParseService(t *testing.T) {
