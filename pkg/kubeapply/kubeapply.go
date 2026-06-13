@@ -55,7 +55,8 @@ func CollectYAML(paths ...string) (YAMLCollection, error) {
 				return nil
 			}
 
-			if strings.HasSuffix(filename, ".yaml") {
+			ext := strings.ToLower(filepath.Ext(filename))
+			if ext == ".yaml" || ext == ".yml" {
 				ret.addFile(filename)
 			}
 			return nil
