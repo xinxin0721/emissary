@@ -40,6 +40,9 @@ var readyChecks = map[string]func(k8s.Resource) bool{
 	},
 	"Pod": func(r k8s.Resource) bool {
 		css := r.Status().GetMaps("containerStatuses")
+		if len(css) == 0 {
+			return false
+		}
 		for _, cs := range css {
 			if !k8s.Map(cs).GetBool("ready") {
 				return false
