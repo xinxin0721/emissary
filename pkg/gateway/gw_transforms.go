@@ -162,6 +162,11 @@ func Compile_HTTPRouteForwardTo(src Source, forward gw.HTTPRouteForwardTo, names
 }
 
 func Compile_HTTPRouteMatches(matches []gw.HTTPRouteMatch) ([]*v3route.RouteMatch, error) {
+	if len(matches) == 0 {
+		return []*v3route.RouteMatch{
+			{PathSpecifier: &v3route.RouteMatch_Prefix{Prefix: "/"}},
+		}, nil
+	}
 	var result []*v3route.RouteMatch
 	for _, match := range matches {
 		item, err := Compile_HTTPRouteMatch(match)

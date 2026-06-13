@@ -13,6 +13,8 @@ import (
 	"github.com/stretchr/testify/require"
 	gw "sigs.k8s.io/gateway-api/apis/v1alpha1"
 
+	v3route "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
+
 	"github.com/datawire/dlib/dgroup"
 	"github.com/datawire/dlib/dlog"
 	"github.com/emissary-ingress/emissary/v3/pkg/envoytest"
@@ -316,5 +318,121 @@ func assertGetHeader(errPtr *error, ctx context.Context, url, header, value stri
 	})
 	if err != nil && *errPtr == nil {
 		*errPtr = err
+	}
+}
+
+func TestCompileHTTPRouteMatchTypes(t *testing.T) {
+	t.Parallel()
+
+	strPtr := func(s string) *string { return &s }
+
+	makeHTTPRoute := func(matches []gw.HTTPRouteMatch) *gw.HTTPRoute {
+		return &gw.HTTPRoute{
+			ObjectMeta: kates.ObjectMeta{Namespace: "default", Name: "test-route"},
+			Spec: gw.HTTPRouteSpec{
+				Rules: []gw.HTTPRouteRule{
+					{
+						Matches:   matches,
+						ForwardTo: []gw.HTTPRouteForwardTo{{ServiceName: strPtr("test-backend"), Weight: 100}},
+					},
+				},
+			},
+		}
+	}
+
+	tests := []struct {
+		name           string
+		matches        []gw.HTTPRouteMatch
+		expectedRoutes int
+		checkMatch     func(t *testing.T, routes []*v3route.Route)
+	}{
+		{
+			name:           "empty matches defaults to prefix /",
+			matches:        nil,
+			expectedRoutes: 1,
+			checkMatch: func(t *testing.T, routes []*v3route.Route) {
+				prefix, ok := routes[0].Match.PathSpecifier.(*v3route.RouteMatch_Prefix)
+				require.True(t, ok, "expected RouteMatch_Prefix, got %T", routes[0].Match.PathSpecifier)
+				assert.Equal(t, "/", prefix.Prefix)
+			},
+		},
+		{
+			name: "exact path match",
+			matches: []gw.HTTPRouteMatch{
+				{Path: gw.HTTPPathMatch{Type: gw.PathMatchExact, Value: "/foo"}},
+			},
+			expectedRoutes: 1,
+			checkMatch: func(t *testing.T, routes []*v3route.Route) {
+				exact, ok := routes[0].Match.PathSpecifier.(*v3route.RouteMatch_Path)
+				require.True(t, ok, "expected RouteMatch_Path, got %T", routes[0].Match.PathSpecifier)
+				assert.Equal(t, "/foo", exact.Path)
+			},
+		},
+		{
+			name: "prefix path match",
+			matches: []gw.HTTPRouteMatch{
+				{Path: gw.HTTPPathMatch{Type: gw.PathMatchPrefix, Value: "/bar"}},
+			},
+			expectedRoutes: 1,
+			checkMatch: func(t *testing.T, routes []*v3route.Route) {
+				prefix, ok := routes[0].Match.PathSpecifier.(*v3route.RouteMatch_Prefix)
+				require.True(t, ok, "expected RouteMatch_Prefix, got %T", routes[0].Match.PathSpecifier)
+				assert.Equal(t, "/bar", prefix.Prefix)
+			},
+		},
+		{
+			name: "regex path match",
+			matches: []gw.HTTPRouteMatch{
+				{Path: gw.HTTPPathMatch{Type: gw.PathMatchRegularExpression, Value: "/baz.*"}},
+			},
+			expectedRoutes: 1,
+			checkMatch: func(t *testing.T, routes []*v3route.Route) {
+				regex, ok := routes[0].Match.PathSpecifier.(*v3route.RouteMatch_SafeRegex)
+				require.True(t, ok, "expected RouteMatch_SafeRegex, got %T", routes[0].Match.PathSpecifier)
+				assert.Equal(t, "/baz.*", regex.SafeRegex.Regex)
+			},
+		},
+		{
+			name: "header exact match",
+			matches: []gw.HTTPRouteMatch{
+				{Headers: &gw.HTTPHeaderMatch{Type: gw.HeaderMatchExact, Values: map[string]string{"x-test": "val"}}},
+			},
+			expectedRoutes: 1,
+			checkMatch: func(t *testing.T, routes []*v3route.Route) {
+				require.Len(t, routes[0].Match.Headers, 1)
+				hm := routes[0].Match.Headers[0]
+				assert.Equal(t, "x-test", hm.Name)
+				exact, ok := hm.HeaderMatchSpecifier.(*v3route.HeaderMatcher_ExactMatch)
+				require.True(t, ok, "expected HeaderMatcher_ExactMatch, got %T", hm.HeaderMatchSpecifier)
+				assert.Equal(t, "val", exact.ExactMatch)
+			},
+		},
+		{
+			name: "multiple matches produce multiple routes",
+			matches: []gw.HTTPRouteMatch{
+				{Path: gw.HTTPPathMatch{Type: gw.PathMatchExact, Value: "/a"}},
+				{Path: gw.HTTPPathMatch{Type: gw.PathMatchPrefix, Value: "/b"}},
+			},
+			expectedRoutes: 2,
+			checkMatch: func(t *testing.T, routes []*v3route.Route) {
+				_, ok := routes[0].Match.PathSpecifier.(*v3route.RouteMatch_Path)
+				assert.True(t, ok, "first route should be RouteMatch_Path")
+				_, ok = routes[1].Match.PathSpecifier.(*v3route.RouteMatch_Prefix)
+				assert.True(t, ok, "second route should be RouteMatch_Prefix")
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			compiled, err := gateway.Compile_HTTPRoute(makeHTTPRoute(tc.matches))
+			require.NoError(t, err)
+			require.Len(t, compiled.Routes, 1, "expected exactly 1 CompiledRoute")
+			routes := compiled.Routes[0].Routes
+			require.Len(t, routes, tc.expectedRoutes, "unexpected number of envoy routes")
+			tc.checkMatch(t, routes)
+		})
 	}
 }
